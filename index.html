@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>知識トリアージ＆Anki変換ツール</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-title">
+        <h1>知識トリアージ <span>Anki / MD 変換</span></h1>
+      </div>
+      <div class="header-meta">
+        <div class="stat-badges" id="statBadges">
+          <span class="badge badge-anki">Anki: <strong id="countAnki">0</strong></span>
+          <span class="badge badge-note">考え方: <strong id="countNote">0</strong></span>
+          <span class="badge badge-discard">破棄: <strong id="countDiscard">0</strong></span>
+        </div>
+        <span class="save-indicator" id="saveIndicator" aria-live="polite">自動保存待機中</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- STEP 1: 投入 -->
+    <section class="step-card" aria-labelledby="step1Title">
+      <div class="step-header">
+        <span class="step-num">STEP 1</span>
+        <h2 id="step1Title">知識の投入（Gemini出力・QB誤答メモ）</h2>
+      </div>
+
+      <div class="prompt-toolbar">
+        <button type="button" class="btn btn-primary" id="btnCopyPrompt">
+          📋 Gemini用変換プロンプトをコピー
+        </button>
+        <button type="button" class="btn btn-ghost" id="btnTogglePrompt">
+          プロンプト内容を表示
+        </button>
+        <button type="button" class="btn btn-ghost" id="btnInsertSample">
+          サンプルを投入
+        </button>
+      </div>
+
+      <div class="prompt-preview hidden" id="promptPreviewBox">
+        <p class="hint-text">大学アカウントのGeminiにこのプロンプトとQB解説文を一緒に貼り付け、出力結果を下の欄へペーストしてください。</p>
+        <pre id="promptPreviewText"></pre>
+      </div>
+
+      <div class="input-group">
+        <label for="rawInput" class="sr-only">テキスト一括投入エリア</label>
+        <textarea
+          id="rawInput"
+          rows="7"
+          placeholder="Geminiの出力（Type / Q / A / Note / Tag を --- 区切り）や、QBの誤答メモをそのまま貼り付けてください..."
+        ></textarea>
+      </div>
+
+      <div class="action-row">
+        <button type="button" class="btn btn-accent" id="btnParseAdd">
+          リストに分解して追加
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnAddManual">
+          ＋ 手動で1件追加
+        </button>
+        <button type="button" class="btn btn-text" id="btnClearInput">
+          入力欄をクリア
+        </button>
+      </div>
+    </section>
+
+    <!-- STEP 2: 仕分け＆編集 -->
+    <section class="step-card" aria-labelledby="step2Title">
+      <div class="step-header">
+        <span class="step-num">STEP 2</span>
+        <h2 id="step2Title">3択トリアージ＆編集</h2>
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="ステータス絞り込み">
+        <button type="button" class="filter-tab active" data-filter="all">
+          すべて (<span id="tabAll">0</span>)
+        </button>
+        <button type="button" class="filter-tab" data-filter="anki">
+          Anki行き (<span id="tabAnki">0</span>)
+        </button>
+        <button type="button" class="filter-tab" data-filter="note">
+          考え方行き (<span id="tabNote">0</span>)
+        </button>
+        <button type="button" class="filter-tab" data-filter="discard">
+          破棄 (<span id="tabDiscard">0</span>)
+        </button>
+      </div>
+
+      <div id="itemList" class="item-list"></div>
+
+      <div id="emptyState" class="empty-state">
+        まだ項目がありません。STEP 1 からテキストを分解するか、「手動で1件追加」してください。
+      </div>
+    </section>
+
+    <!-- STEP 3: 出力 -->
+    <section class="step-card" aria-labelledby="step3Title">
+      <div class="step-header">
+        <span class="step-num">STEP 3</span>
+        <h2 id="step3Title">CSV / Markdown 出力</h2>
+      </div>
+
+      <div class="export-grid">
+        <!-- Anki CSV 出力 -->
+        <div class="export-panel panel-anki">
+          <div class="export-panel-header">
+            <h3>Anki用 CSV 出力</h3>
+            <span class="export-count" id="exportAnkiCount">0 件</span>
+          </div>
+          <ul class="spec-list">
+            <li>文字コード: <strong>UTF-8 (BOM付き)</strong> で文字化け防止</li>
+            <li>改行は <code>&lt;br&gt;</code> 変換、不等号（<code>&lt;</code> <code>&gt;</code>）も自動エスケープ</li>
+            <li>列構成: <code>表面（質問）</code> / <code>裏面（答え＋補足）</code> / <code>タグ</code></li>
+          </ul>
+          <div class="export-actions">
+            <button type="button" class="btn btn-anki-solid" id="btnDownloadCsv">
+              ⬇ Anki用 CSV をダウンロード
+            </button>
+          </div>
+          <p class="import-guide">
+            <strong>Ankiインポート設定:</strong> 区切り文字「カンマ」・<strong>「HTMLをフィールド内で許可」をON</strong>・1列目=表面 / 2列目=裏面 / 3列目=タグ
+          </p>
+        </div>
+
+        <!-- 考え方 Markdown 出力 -->
+        <div class="export-panel panel-note">
+          <div class="export-panel-header">
+            <h3>考え方ストック（Markdown）</h3>
+            <span class="export-count" id="exportNoteCount">0 件</span>
+          </div>
+          <textarea
+            id="mdPreview"
+            class="md-preview"
+            rows="8"
+            readonly
+            placeholder="「考え方行き」に仕分けた項目がここにMarkdown形式で整形表示されます。"
+          ></textarea>
+          <div class="export-actions">
+            <button type="button" class="btn btn-note-solid" id="btnCopyMd">
+              📋 Markdownをコピー
+            </button>
+            <button type="button" class="btn btn-secondary" id="btnDownloadMd">
+              ⬇ .md ダウンロード
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="reset-footer">
+        <span class="hint-text">出力・インポートが完了したら作業リストを空にして次へ進めます。</span>
+        <button type="button" class="btn btn-danger-outline" id="btnResetAll">
+          作業リストをすべてリセット
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
