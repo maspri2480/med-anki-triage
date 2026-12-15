@@ -1,55 +1,48 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'med_triage_anki_mvp_v1';
+  const WORK_STORAGE_KEY = 'med_workbench_state_v2';
+  const TAGS_STORAGE_KEY = 'med_workbench_preset_tags_v2';
 
-  const GEMINI_PROMPT = `以下の医師国家試験の解説・誤答メモから、学習すべき要点を抽出し、指定フォーマットに変換してください。
+  const DEFAULT_PRESET_TAGS = [
+    '循環器', '呼吸器', '消化器', '腎臓', '内分泌・代謝',
+    '血液', '神経', '感染症', '救急', '小児', '産婦', '実習'
+  ];
 
-# 仕分け基準
-1. Type: Anki（反射で即答すべき知識）
-   - 診断基準、カットオフ値、第一選択薬、禁忌、特徴的な検査所見・症候など
-   - 1カード＝1論点に絞り、Qは短く明確に、Aは端的にする
-2. Type: Note（構造的に理解したい知識＝考え方ストック）
-   - 病態生理の流れ、鑑別診断のフローチャート、複数疾患の比較など
+  const STUDY_COACH_PROMPT = `私は臨床実習中の医学生です。実習中に生じた疑問を解消し、将来の自分や同級生・後輩も見返せる「まとめノート」や「Ankiカード」に落とし込むための壁打ち相手になってください。
 
-# 出力フォーマット（厳守・前置きや挨拶は不要）
-各項目は必ず「---」のみの行で区切ってください。
+【前提・参照基準】
+- 必ず「医師国家試験出題基準（出題範囲）」と最新の診療ガイドラインを意識して回答してください。
+- 国試（一般・臨床実地）で問われるコア知識を軸にし、専門医レベルの細かい知識に踏み込む場合は「※専門医レベル／国試範囲外」と明記して切り分けてください。
+- 臨床現場での判断と国試の教科書的知識にギャップがある場合は、その理由を簡潔に補足してください。
+※患者の個人情報や個人が特定される情報は入力しません。
 
-Type: Anki または Note
-Q: 質問文（Noteの場合はテーマ見出し）
-A: 端的な答え（Noteの場合はコアとなる結論）
-Note: 補足解説・判断基準・比較・病態フロー（複数行可）
-Tag: 科目名 疾患名 回数（半角スペース区切り）
----
+【出力フォーマット】
+以下の構成で、項目を明確に分離して出力してください。
+1. おすすめの分類：Anki向き（反射で答える事実・基準・第一選択）か、考え方ストック向き（病態生理・鑑別フロー・比較）か（両面ある場合は2つに分けて提示）
+2. 質問：（Ankiの表面になる簡潔な問い、またはまとめノートの見出し）
+3. 回答：（国試で即答すべき結論・第一選択・コアとなる答え）
+4. 補足：（なぜそうなるかの病態生理、ガイドライン上の根拠・基準値、鑑別のポイント、ひっかけ注意点。初見の医学生が読んでも納得できる論理的な箇条書き）
+5. 壁打ちの視点：（関連して国試で狙われやすい派生論点や、次に確認すべきポイントを1〜2点）
 
-# 元の解説・メモ
-（ここにQBの解説や誤答メモを貼り付けてください）`;
+【実習での疑問・メモ】
+`;
 
-  const SAMPLE_INPUT = `Type: Anki
-Q: 高K血症で最初に出現する心電図変化は？
-A: テント状T波
-Note: K > 5.5 mEq/L 程度で出現しやすい。
-進行すると PR延長 → P波消失 → QRS幅拡大 → サイン波（心室細動・心静止リスク）へ移行する。
-Tag: 循環器 電解質 心電図
----
-Type: Anki
-Q: 心電図変化を伴う重症高K血症で「最優先」に投与する薬剤は？
-A: グルコン酸カルシウム静注
-Note: 血清K値自体は下げないが、心筋細胞膜の興奮性を即座に安定化（膜安定化作用）させる。
-Tag: 救急 電解質 循環器
----
-Type: Note
-Q: 高K血症の救急対応3ステップ（膜安定化→細胞内シフト→体外排泄）
-A: まず心停止を防ぎ、次に血中から一時避難させ、最後に体外へ出す順序で考える。
-Note: 1. 膜安定化（即効・K低下なし）：グルコン酸Ca静注
-2. 細胞内シフト（数十分・一時的）：GI療法（インスリン＋ブドウ糖）、β2刺激薬吸入、NaHCO3（代謝性アシドーシス合併時）
-3. 体外排泄（根本治療）：ループ利尿薬、陽イオン交換樹脂（ジルコニウム等）、血液透析
-Tag: 腎臓 救急 電解質`;
+  const SAMPLE_MEMOS = [
+    '高K血症でECG変化あるときグルコン酸Ca先に入れる理由（Kは下がらないのに）',
+    '高K血症の治療の3ステップ整理（膜安定化・シフト・排泄）',
+    '造影CT前のメトホルミン休薬ルール確認'
+  ];
 
   // アプリ状態
   const state = {
+    memos: [],
+    activeMemoId: null,
     items: [],
-    filter: 'all'
+    filter: 'all',
+    noteDocTitle: '',
+    presetTags: [...DEFAULT_PRESET_TAGS],
+    isEditingTags: false
   };
 
   // DOM参照
@@ -58,29 +51,60 @@ Tag: 腎臓 救急 電解質`;
     countNote: document.getElementById('countNote'),
     countDiscard: document.getElementById('countDiscard'),
     saveIndicator: document.getElementById('saveIndicator'),
-    btnCopyPrompt: document.getElementById('btnCopyPrompt'),
-    btnTogglePrompt: document.getElementById('btnTogglePrompt'),
-    btnInsertSample: document.getElementById('btnInsertSample'),
-    promptPreviewBox: document.getElementById('promptPreviewBox'),
-    promptPreviewText: document.getElementById('promptPreviewText'),
-    rawInput: document.getElementById('rawInput'),
-    btnParseAdd: document.getElementById('btnParseAdd'),
-    btnAddManual: document.getElementById('btnAddManual'),
-    btnClearInput: document.getElementById('btnClearInput'),
+    btnOpenPrompt: document.getElementById('btnOpenPrompt'),
+    promptModal: document.getElementById('promptModal'),
+    promptModalText: document.getElementById('promptModalText'),
+    btnClosePrompt: document.getElementById('btnClosePrompt'),
+    btnCopyPromptModal: document.getElementById('btnCopyPromptModal'),
+
+    memoPasteInput: document.getElementById('memoPasteInput'),
+    btnAddMemos: document.getElementById('btnAddMemos'),
+    btnInsertSampleMemos: document.getElementById('btnInsertSampleMemos'),
+    btnClearDoneMemos: document.getElementById('btnClearDoneMemos'),
+    queueCounter: document.getElementById('queueCounter'),
+    memoQueueList: document.getElementById('memoQueueList'),
+    memoEmptyState: document.getElementById('memoEmptyState'),
+
+    activeMemoBanner: document.getElementById('activeMemoBanner'),
+    activeMemoText: document.getElementById('activeMemoText'),
+    btnCompleteActiveMemo: document.getElementById('btnCompleteActiveMemo'),
+    btnClearActiveMemo: document.getElementById('btnClearActiveMemo'),
+
+    inputQ: document.getElementById('inputQ'),
+    inputA: document.getElementById('inputA'),
+    inputNote: document.getElementById('inputNote'),
+    inputTag: document.getElementById('inputTag'),
+    chkKeepTag: document.getElementById('chkKeepTag'),
+
+    presetTagChips: document.getElementById('presetTagChips'),
+    btnToggleTagEdit: document.getElementById('btnToggleTagEdit'),
+    presetTagEditor: document.getElementById('presetTagEditor'),
+    newPresetTagInput: document.getElementById('newPresetTagInput'),
+    btnAddPresetTag: document.getElementById('btnAddPresetTag'),
+    btnResetPresetTags: document.getElementById('btnResetPresetTags'),
+
+    btnSubmitAnki: document.getElementById('btnSubmitAnki'),
+    btnSubmitNote: document.getElementById('btnSubmitNote'),
+    btnClearForm: document.getElementById('btnClearForm'),
+
     filterTabs: document.querySelectorAll('.filter-tab'),
     tabAll: document.getElementById('tabAll'),
     tabAnki: document.getElementById('tabAnki'),
     tabNote: document.getElementById('tabNote'),
     tabDiscard: document.getElementById('tabDiscard'),
     itemList: document.getElementById('itemList'),
-    emptyState: document.getElementById('emptyState'),
+    emptyListState: document.getElementById('emptyListState'),
+
     exportAnkiCount: document.getElementById('exportAnkiCount'),
     exportNoteCount: document.getElementById('exportNoteCount'),
     btnDownloadCsv: document.getElementById('btnDownloadCsv'),
-    mdPreview: document.getElementById('mdPreview'),
-    btnCopyMd: document.getElementById('btnCopyMd'),
-    btnDownloadMd: document.getElementById('btnDownloadMd'),
-    btnResetAll: document.getElementById('btnResetAll'),
+    noteDocTitle: document.getElementById('noteDocTitle'),
+    richNotePreview: document.getElementById('richNotePreview'),
+    btnCopyRichNote: document.getElementById('btnCopyRichNote'),
+    btnPrintNote: document.getElementById('btnPrintNote'),
+    btnResetWork: document.getElementById('btnResetWork'),
+
+    printArea: document.getElementById('printArea'),
     toast: document.getElementById('toast')
   };
 
@@ -102,13 +126,39 @@ Tag: 腎臓 救急 電解質`;
     }, 2400);
   }
 
+  function formatDateYmd() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  }
+
   function formatTimestamp() {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
   }
 
-  async function copyToClipboard(text) {
+  function normalizeTags(tagStr) {
+    return (tagStr || '')
+      .replace(/[ ,、]+/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  function getTagArray(tagStr) {
+    const norm = normalizeTags(tagStr);
+    return norm ? norm.split(' ') : [];
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function copyPlainText(text) {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
       return;
@@ -123,182 +173,111 @@ Tag: 腎臓 救急 電解質`;
     document.body.removeChild(ta);
   }
 
-  // localStorage 読み書き
-  function saveState() {
+  async function copyRichText(innerHtml, plainText) {
+    const fullHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="font-family:'Hiragino Sans','Yu Gothic UI','Meiryo',sans-serif;color:#1e293b;line-height:1.6;">${innerHtml}</body></html>`;
+
+    if (navigator.clipboard && window.ClipboardItem && window.isSecureContext) {
+      try {
+        const htmlBlob = new Blob([fullHtml], { type: 'text/html' });
+        const textBlob = new Blob([plainText], { type: 'text/plain' });
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': htmlBlob,
+            'text/plain': textBlob
+          })
+        ]);
+        return;
+      } catch (err) {
+        console.warn('ClipboardItem failed, falling back to DOM selection copy:', err);
+      }
+    }
+
+    // ローカルファイルや非対応ブラウザ向けフォールバック
+    const container = document.createElement('div');
+    container.innerHTML = innerHtml;
+    container.style.position = 'fixed';
+    container.style.left = '-9999px';
+    container.style.top = '0';
+    container.style.background = '#ffffff';
+    document.body.appendChild(container);
+
+    const range = document.createRange();
+    range.selectNodeContents(container);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand('copy');
+    selection.removeAllRanges();
+    document.body.removeChild(container);
+  }
+
+  // localStorage 保存・復元
+  function saveWorkState() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.items));
+      const payload = {
+        memos: state.memos,
+        items: state.items,
+        noteDocTitle: state.noteDocTitle
+      };
+      localStorage.setItem(WORK_STORAGE_KEY, JSON.stringify(payload));
       const now = new Date();
-      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-      dom.saveIndicator.textContent = `自動保存済 (${timeStr})`;
+      const t = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      dom.saveIndicator.textContent = `自動保存済 (${t})`;
     } catch (err) {
-      console.error('localStorage save error:', err);
+      console.error('saveWorkState error:', err);
       dom.saveIndicator.textContent = '保存エラー';
     }
   }
 
-  function loadState() {
+  function savePresetTags() {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          state.items = parsed;
-          dom.saveIndicator.textContent = '前回データを復元済';
+      localStorage.setItem(TAGS_STORAGE_KEY, JSON.stringify(state.presetTags));
+    } catch (err) {
+      console.error('savePresetTags error:', err);
+    }
+  }
+
+  function loadAllState() {
+    try {
+      const rawWork = localStorage.getItem(WORK_STORAGE_KEY);
+      if (rawWork) {
+        const parsed = JSON.parse(rawWork);
+        if (Array.isArray(parsed.memos)) state.memos = parsed.memos;
+        if (Array.isArray(parsed.items)) state.items = parsed.items;
+        if (typeof parsed.noteDocTitle === 'string') {
+          state.noteDocTitle = parsed.noteDocTitle;
+          dom.noteDocTitle.value = state.noteDocTitle;
+        }
+        dom.saveIndicator.textContent = '前回データを復元済';
+      }
+    } catch (err) {
+      console.error('loadWorkState error:', err);
+    }
+
+    try {
+      const rawTags = localStorage.getItem(TAGS_STORAGE_KEY);
+      if (rawTags) {
+        const parsedTags = JSON.parse(rawTags);
+        if (Array.isArray(parsedTags)) {
+          state.presetTags = parsedTags;
         }
       }
     } catch (err) {
-      console.error('localStorage load error:', err);
+      console.error('loadPresetTags error:', err);
     }
   }
 
-  // テキストパーサー
-  function normalizeStatus(rawType) {
-    const t = (rawType || '').trim().toLowerCase();
-    if (t.includes('note') || t.includes('考え') || t.includes('思考') || t.includes('構造')) {
-      return 'note';
-    }
-    if (t.includes('discard') || t.includes('破棄') || t.includes('不要')) {
-      return 'discard';
-    }
-    return 'anki';
-  }
-
-  function stripCodeFences(text) {
-    let cleaned = text.replace(/\r\n/g, '\n').trim();
-    const fenceMatch = cleaned.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```$/);
-    if (fenceMatch) {
-      cleaned = fenceMatch[1].trim();
-    }
-    return cleaned;
-  }
-
-  function parseBulkText(rawText) {
-    const cleaned = stripCodeFences(rawText);
-    if (!cleaned) return [];
-
-    // 「---」のみの行がある場合はそれで分割。なければ空行2つ以上または単一空行でフォールバック分割
-    const hasDelimiter = /^\s*-{3,}\s*$/m.test(cleaned);
-    let blocks = [];
-
-    if (hasDelimiter) {
-      blocks = cleaned.split(/^\s*-{3,}\s*$/m);
-    } else if (/^(?:Type|種別|区分|【Anki】|【考え方】|Q|質問|表)\s*[:：]/im.test(cleaned)) {
-      // 区切り線なしでも「Type:」や「Q:」の開始でブロック分割を試みる
-      blocks = cleaned.split(/\n{2,}/);
-    } else {
-      blocks = cleaned.split(/\n{2,}/);
-    }
-
-    const parsedItems = [];
-
-    for (const rawBlock of blocks) {
-      const block = rawBlock.trim();
-      if (!block) continue;
-
-      const lines = block.split('\n');
-      let status = 'anki';
-      let q = [];
-      let a = [];
-      let note = [];
-      let tag = [];
-      let currentField = null;
-      let hasStructuredKey = false;
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-
-        // 【Anki】 / 【考え方】 の単独行・行頭タグ対応
-        const bracketMatch = trimmed.match(/^【\s*(Anki|考え方|Note|破棄)\s*】\s*(.*)$/i);
-        if (bracketMatch) {
-          status = normalizeStatus(bracketMatch[1]);
-          hasStructuredKey = true;
-          if (bracketMatch[2]) {
-            q.push(bracketMatch[2]);
-            currentField = 'q';
-          }
-          continue;
-        }
-
-        const keyMatch = line.match(/^\s*(Type|種別|区分|Q|質問|表|テーマ|A|答え|裏|結論|Note|補足|解説|詳細|メモ|Tag|タグ)\s*[:：]\s*(.*)$/i);
-        if (keyMatch) {
-          hasStructuredKey = true;
-          const key = keyMatch[1].toLowerCase();
-          const val = keyMatch[2];
-
-          if (key === 'type' || key === '種別' || key === '区分') {
-            status = normalizeStatus(val);
-            currentField = null;
-          } else if (key === 'q' || key === '質問' || key === '表' || key === 'テーマ') {
-            q.push(val);
-            currentField = 'q';
-          } else if (key === 'a' || key === '答え' || key === '裏' || key === '結論') {
-            a.push(val);
-            currentField = 'a';
-          } else if (key === 'note' || key === '補足' || key === '解説' || key === '詳細' || key === 'メモ') {
-            note.push(val);
-            currentField = 'note';
-          } else if (key === 'tag' || key === 'タグ') {
-            tag.push(val);
-            currentField = 'tag';
-          }
-          continue;
-        }
-
-        // 複数行の継続処理
-        if (currentField === 'q') q.push(line);
-        else if (currentField === 'a') a.push(line);
-        else if (currentField === 'note') note.push(line);
-        else if (currentField === 'tag') tag.push(line);
-        else if (!hasStructuredKey) {
-          // 自由メモのフォールバック
-          if (q.length === 0) q.push(line);
-          else note.push(line);
-        }
-      }
-
-      const item = {
-        id: generateId(),
-        status,
-        q: q.join('\n').trim(),
-        a: a.join('\n').trim(),
-        note: note.join('\n').trim(),
-        tag: normalizeTags(tag.join(' '))
-      };
-
-      if (item.q || item.a || item.note) {
-        parsedItems.push(item);
-      }
-    }
-
-    return parsedItems;
-  }
-
-  function normalizeTags(tagStr) {
-    return (tagStr || '')
-      .replace(/[ ,、]+/g, ' ')
-      .trim()
-      .replace(/\s+/g, ' ');
-  }
-
-  // Anki CSV 生成（HTML安全エスケープ＋改行<br>＋BOM付きUTF-8）
-  function escapeHtml(str) {
-    return (str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
+  // Anki CSV 生成
   function textToAnkiHtml(str) {
-    return escapeHtml(str.trim()).replace(/\r?\n/g, '<br>');
+    return escapeHtml(String(str || '').trim()).replace(/\r?\n/g, '<br>');
   }
 
   function escapeCsvCell(value) {
-    const str = String(value ?? '');
-    return `"${str.replace(/"/g, '""')}"`;
+    return `"${String(value ?? '').replace(/"/g, '""')}"`;
   }
 
   function buildAnkiCsv() {
-    const ankiItems = state.items.filter((item) => item.status === 'anki');
+    const ankiItems = state.items.filter((i) => i.status === 'anki');
     const rows = ankiItems.map((item) => {
       const frontHtml = textToAnkiHtml(item.q);
       const answerHtml = textToAnkiHtml(item.a);
@@ -306,13 +285,10 @@ Tag: 腎臓 救急 電解質`;
 
       let backHtml = answerHtml ? `<b>${answerHtml}</b>` : '';
       if (noteHtml) {
-        backHtml += backHtml
-          ? `<br><br>【補足】<br>${noteHtml}`
-          : noteHtml;
+        backHtml += backHtml ? `<br><br>【補足】<br>${noteHtml}` : noteHtml;
       }
 
       const tags = normalizeTags(item.tag);
-
       return [
         escapeCsvCell(frontHtml),
         escapeCsvCell(backHtml),
@@ -320,32 +296,7 @@ Tag: 腎臓 救急 電解質`;
       ].join(',');
     });
 
-    // UTF-8 BOM付き + CRLF
     return '\uFEFF' + rows.join('\r\n');
-  }
-
-  // 考え方ストック Markdown 生成
-  function buildNotesMarkdown() {
-    const noteItems = state.items.filter((item) => item.status === 'note');
-    if (noteItems.length === 0) return '';
-
-    return noteItems.map((item) => {
-      const title = item.q.trim() || '無題のテーマ';
-      const tags = normalizeTags(item.tag);
-      const lines = [`## ${title}`];
-
-      if (tags) {
-        const hashTags = tags.split(' ').map((t) => `#${t}`).join(' ');
-        lines.push(`**タグ:** ${hashTags}`);
-      }
-      if (item.a.trim()) {
-        lines.push('', `> **要点・結論:** ${item.a.trim().replace(/\n/g, '\n> ')}`);
-      }
-      if (item.note.trim()) {
-        lines.push('', item.note.trim());
-      }
-      return lines.join('\n');
-    }).join('\n\n---\n\n');
   }
 
   function downloadBlob(content, filename, mimeType) {
@@ -360,7 +311,235 @@ Tag: 腎臓 救急 電解質`;
     URL.revokeObjectURL(url);
   }
 
-  // 統計・プレビューのみ更新（入力中のフォーカスを維持するため）
+  // 考え方ストック（まとめノート用 書式付きHTML生成）
+  function formatBodyTextToHtml(text) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const chunks = [];
+    let listType = null; // 'ul' | 'ol' | null
+
+    const closeList = () => {
+      if (listType) {
+        chunks.push(`</${listType}>`);
+        listType = null;
+      }
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+
+      const ulMatch = trimmed.match(/^[-・*•]\s*(.+)$/);
+      const olMatch = trimmed.match(/^\d+[.)）]\s*(.+)$/);
+
+      if (ulMatch) {
+        if (listType !== 'ul') {
+          closeList();
+          chunks.push('<ul style="margin:4px 0 8px 0;padding-left:20px;">');
+          listType = 'ul';
+        }
+        chunks.push(`<li style="margin:2px 0;">${escapeHtml(ulMatch[1])}</li>`);
+      } else if (olMatch) {
+        if (listType !== 'ol') {
+          closeList();
+          chunks.push('<ol style="margin:4px 0 8px 0;padding-left:22px;">');
+          listType = 'ol';
+        }
+        chunks.push(`<li style="margin:2px 0;">${escapeHtml(olMatch[1])}</li>`);
+      } else {
+        closeList();
+        chunks.push(`<p style="margin:0 0 6px 0;">${escapeHtml(trimmed)}</p>`);
+      }
+    }
+    closeList();
+    return chunks.join('');
+  }
+
+  function buildRichNoteHtml() {
+    const noteItems = state.items.filter((i) => i.status === 'note');
+    if (noteItems.length === 0) return '';
+
+    const docTitle = state.noteDocTitle.trim() || `学習まとめノート（${formatDateYmd()}）`;
+
+    const sections = noteItems.map((item, idx) => {
+      const title = escapeHtml(item.q.trim() || `トピック ${idx + 1}`);
+      const tags = getTagArray(item.tag);
+      const tagHtml = tags.length > 0
+        ? `<p style="margin:0 0 8px 0;font-size:12px;color:#475569;">${tags.map((t) => `<span style="background:#f1f5f9;padding:2px 7px;border-radius:4px;margin-right:4px;">#${escapeHtml(t)}</span>`).join('')}</p>`
+        : '';
+
+      const answerHtml = item.a.trim()
+        ? `<div style="margin:8px 0 10px 0;padding:8px 12px;background:#ecfdf5;border-left:4px solid #059669;border-radius:4px;"><strong style="color:#065f46;">結論・要点：</strong>${escapeHtml(item.a.trim()).replace(/\r?\n/g, '<br>')}</div>`
+        : '';
+
+      const bodyHtml = item.note.trim()
+        ? `<div style="margin:6px 0 0 0;color:#1e293b;">${formatBodyTextToHtml(item.note.trim())}</div>`
+        : '';
+
+      return `<section style="margin-bottom:20px;padding-bottom:14px;border-bottom:1px solid #e2e8f0;page-break-inside:avoid;">
+        <h2 style="margin:0 0 6px 0;font-size:16px;color:#0f172a;border-left:4px solid #1e293b;padding-left:8px;">${idx + 1}. ${title}</h2>
+        ${tagHtml}
+        ${answerHtml}
+        ${bodyHtml}
+      </section>`;
+    });
+
+    return `<div style="font-family:'Hiragino Sans','Yu Gothic UI','Meiryo',sans-serif;color:#1e293b;line-height:1.65;">
+      <h1 style="margin:0 0 14px 0;font-size:20px;color:#0f172a;border-bottom:2px solid #0f172a;padding-bottom:6px;">${escapeHtml(docTitle)}</h1>
+      ${sections.join('')}
+    </div>`;
+  }
+
+  function buildPlainNoteText() {
+    const noteItems = state.items.filter((i) => i.status === 'note');
+    if (noteItems.length === 0) return '';
+
+    const docTitle = state.noteDocTitle.trim() || `学習まとめノート（${formatDateYmd()}）`;
+    const sections = noteItems.map((item, idx) => {
+      const lines = [`■ ${idx + 1}. ${item.q.trim() || '無題のテーマ'}`];
+      const tags = getTagArray(item.tag);
+      if (tags.length > 0) lines.push(`タグ: ${tags.map((t) => `#${t}`).join(' ')}`);
+      if (item.a.trim()) lines.push(`【結論・要点】${item.a.trim()}`);
+      if (item.note.trim()) lines.push(item.note.trim());
+      return lines.join('\n');
+    });
+
+    return `${docTitle}\n${'='.repeat(24)}\n\n${sections.join('\n\n------------------------\n\n')}`;
+  }
+
+  // 描画：タスクメモキュー
+  function renderMemoQueue() {
+    const total = state.memos.length;
+    const undone = state.memos.filter((m) => !m.done).length;
+    dom.queueCounter.textContent = `未処理 ${undone} / 全 ${total}`;
+
+    dom.memoQueueList.innerHTML = '';
+
+    if (total === 0) {
+      dom.memoEmptyState.classList.remove('hidden');
+    } else {
+      dom.memoEmptyState.classList.add('hidden');
+      const frag = document.createDocumentFragment();
+
+      for (const memo of state.memos) {
+        const li = document.createElement('li');
+        li.className = 'memo-item' +
+          (memo.done ? ' done' : '') +
+          (memo.id === state.activeMemoId ? ' active' : '');
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'memo-checkbox';
+        chk.checked = memo.done;
+        chk.addEventListener('click', (e) => e.stopPropagation());
+        chk.addEventListener('change', () => {
+          memo.done = chk.checked;
+          if (memo.done && state.activeMemoId === memo.id) {
+            state.activeMemoId = null;
+          }
+          saveWorkState();
+          renderMemoQueue();
+          renderActiveMemoBanner();
+        });
+
+        const textSpan = document.createElement('span');
+        textSpan.className = 'memo-text';
+        textSpan.textContent = memo.text;
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'memo-del-btn';
+        delBtn.title = 'このメモを削除';
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.memos = state.memos.filter((m) => m.id !== memo.id);
+          if (state.activeMemoId === memo.id) state.activeMemoId = null;
+          saveWorkState();
+          renderMemoQueue();
+          renderActiveMemoBanner();
+        });
+
+        li.addEventListener('click', () => {
+          state.activeMemoId = (state.activeMemoId === memo.id) ? null : memo.id;
+          renderMemoQueue();
+          renderActiveMemoBanner();
+          if (state.activeMemoId) dom.inputQ.focus();
+        });
+
+        li.append(chk, textSpan, delBtn);
+        frag.appendChild(li);
+      }
+
+      dom.memoQueueList.appendChild(frag);
+    }
+
+    renderActiveMemoBanner();
+  }
+
+  function renderActiveMemoBanner() {
+    const active = state.memos.find((m) => m.id === state.activeMemoId);
+    if (!active) {
+      dom.activeMemoBanner.classList.add('hidden');
+      return;
+    }
+    dom.activeMemoText.textContent = active.text;
+    dom.activeMemoBanner.classList.remove('hidden');
+  }
+
+  // 描画：固定科目タグチップ
+  function renderPresetTags() {
+    dom.presetTagChips.innerHTML = '';
+    const currentTags = new Set(getTagArray(dom.inputTag.value));
+
+    const frag = document.createDocumentFragment();
+    for (const tag of state.presetTags) {
+      if (state.isEditingTags) {
+        const chip = document.createElement('span');
+        chip.className = 'tag-chip editing';
+        chip.textContent = tag;
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'tag-chip-remove';
+        rmBtn.title = `${tag}を削除`;
+        rmBtn.textContent = '×';
+        rmBtn.addEventListener('click', () => {
+          state.presetTags = state.presetTags.filter((t) => t !== tag);
+          savePresetTags();
+          renderPresetTags();
+        });
+
+        chip.appendChild(rmBtn);
+        frag.appendChild(chip);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tag-chip' + (currentTags.has(tag) ? ' selected' : '');
+        btn.textContent = tag;
+        btn.addEventListener('click', () => {
+          const arr = getTagArray(dom.inputTag.value);
+          const idx = arr.indexOf(tag);
+          if (idx >= 0) {
+            arr.splice(idx, 1);
+          } else {
+            arr.push(tag);
+          }
+          dom.inputTag.value = arr.join(' ');
+          renderPresetTags();
+        });
+        frag.appendChild(btn);
+      }
+    }
+
+    dom.presetTagChips.appendChild(frag);
+    dom.presetTagEditor.classList.toggle('hidden', !state.isEditingTags);
+    dom.btnToggleTagEdit.textContent = state.isEditingTags ? '✓ 編集を終了' : '✎ タグを編集';
+  }
+
+  // 統計・出力プレビュー更新
   function updateSummaryAndOutputs() {
     const counts = { all: state.items.length, anki: 0, note: 0, discard: 0 };
     for (const item of state.items) {
@@ -379,64 +558,59 @@ Tag: 腎臓 救急 電解質`;
     dom.exportAnkiCount.textContent = `${counts.anki} 件`;
     dom.exportNoteCount.textContent = `${counts.note} 件`;
 
-    dom.mdPreview.value = buildNotesMarkdown();
+    const richHtml = buildRichNoteHtml();
+    if (richHtml) {
+      dom.richNotePreview.innerHTML = richHtml;
+    } else {
+      dom.richNotePreview.innerHTML = '<div class="rich-note-empty">「考え方ストック」に追加した項目が、ここにまとめノート形式でプレビューされます。</div>';
+    }
   }
 
-  // リスト描画
-  function createFieldElement(labelText, value, type, rows, fullWidth, onInput) {
+  // 描画：作成済みリスト
+  function createEditableField(labelText, value, type, rows, fullWidth, onInput) {
     const wrapper = document.createElement('div');
     wrapper.className = fullWidth ? 'field-box field-full' : 'field-box';
 
     const label = document.createElement('label');
     label.textContent = labelText;
 
-    let input;
-    if (type === 'input') {
-      input = document.createElement('input');
-      input.type = 'text';
-      input.value = value;
-    } else {
-      input = document.createElement('textarea');
-      input.rows = rows;
-      input.value = value;
-    }
+    const input = type === 'input'
+      ? Object.assign(document.createElement('input'), { type: 'text', value })
+      : Object.assign(document.createElement('textarea'), { rows, value });
 
     input.addEventListener('input', (e) => onInput(e.target.value));
     wrapper.append(label, input);
     return wrapper;
   }
 
-  function renderList() {
+  function renderItemList() {
     updateSummaryAndOutputs();
     dom.itemList.innerHTML = '';
 
     const visibleItems = state.filter === 'all'
       ? state.items
-      : state.items.filter((item) => item.status === state.filter);
+      : state.items.filter((i) => i.status === state.filter);
 
     if (visibleItems.length === 0) {
-      dom.emptyState.classList.remove('hidden');
-      dom.emptyState.textContent = state.items.length === 0
-        ? 'まだ項目がありません。STEP 1 からテキストを分解するか、「手動で1件追加」してください。'
-        : 'このステータスに該当する項目はありません。';
+      dom.emptyListState.classList.remove('hidden');
+      dom.emptyListState.textContent = state.items.length === 0
+        ? 'まだ作成された項目がありません。上のフォームからAnkiカードまたは考え方ストックを追加してください。'
+        : 'この分類に該当する項目はありません。';
       return;
     }
 
-    dom.emptyState.classList.add('hidden');
-
-    const fragment = document.createDocumentFragment();
+    dom.emptyListState.classList.add('hidden');
+    const frag = document.createDocumentFragment();
 
     for (const item of visibleItems) {
       const card = document.createElement('article');
       card.className = `triage-card status-${item.status}`;
-      card.dataset.id = item.id;
 
-      // 上部操作バー
       const topbar = document.createElement('div');
       topbar.className = 'card-topbar';
 
-      const triageGroup = document.createElement('div');
-      triageGroup.className = 'triage-group';
+      const group = document.createElement('div');
+      group.className = 'triage-group';
 
       const statuses = [
         { key: 'anki', label: 'Anki行き' },
@@ -451,26 +625,25 @@ Tag: 腎臓 救急 電解質`;
         btn.textContent = st.label;
         btn.addEventListener('click', () => {
           item.status = st.key;
-          saveState();
-          renderList();
+          saveWorkState();
+          renderItemList();
         });
-        triageGroup.appendChild(btn);
+        group.appendChild(btn);
       }
 
-      const btnDelete = document.createElement('button');
-      btnDelete.type = 'button';
-      btnDelete.className = 'btn-delete-card';
-      btnDelete.textContent = '削除 ×';
-      btnDelete.addEventListener('click', () => {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-delete-card';
+      delBtn.textContent = '削除 ×';
+      delBtn.addEventListener('click', () => {
         state.items = state.items.filter((i) => i.id !== item.id);
-        saveState();
-        renderList();
+        saveWorkState();
+        renderItemList();
       });
 
-      topbar.append(triageGroup, btnDelete);
+      topbar.append(group, delBtn);
       card.appendChild(topbar);
 
-      // ステータス別コンテンツ
       if (item.status === 'discard') {
         const preview = document.createElement('div');
         preview.className = 'discard-preview';
@@ -479,194 +652,336 @@ Tag: 腎臓 救急 電解質`;
       } else {
         const fields = document.createElement('div');
         fields.className = 'card-fields';
-
         const isAnki = item.status === 'anki';
 
-        fields.appendChild(createFieldElement(
-          isAnki ? '表面（質問）' : 'テーマ・見出し',
+        fields.appendChild(createEditableField(
+          isAnki ? '質問（表面）' : 'テーマ・見出し',
           item.q,
           'textarea',
           2,
           false,
-          (val) => {
-            item.q = val;
-            saveState();
-            updateSummaryAndOutputs();
-          }
+          (val) => { item.q = val; saveWorkState(); updateSummaryAndOutputs(); }
         ));
 
-        fields.appendChild(createFieldElement(
-          isAnki ? '裏面（端的な答え）' : '要点・結論',
+        fields.appendChild(createEditableField(
+          isAnki ? '回答（裏面メイン）' : '結論・要点',
           item.a,
           'textarea',
           2,
           false,
-          (val) => {
-            item.a = val;
-            saveState();
-            updateSummaryAndOutputs();
-          }
+          (val) => { item.a = val; saveWorkState(); updateSummaryAndOutputs(); }
         ));
 
-        fields.appendChild(createFieldElement(
-          isAnki ? '補足解説（裏面に結合されます）' : '病態生理・鑑別フロー・比較メモ（Markdown可）',
+        fields.appendChild(createEditableField(
+          isAnki ? '補足解説（裏面に結合）' : '補足・病態解説（まとめノート本文）',
           item.note,
           'textarea',
-          isAnki ? 2 : 4,
+          isAnki ? 2 : 3,
           true,
-          (val) => {
-            item.note = val;
-            saveState();
-            updateSummaryAndOutputs();
-          }
+          (val) => { item.note = val; saveWorkState(); updateSummaryAndOutputs(); }
         ));
 
-        fields.appendChild(createFieldElement(
+        fields.appendChild(createEditableField(
           'タグ（半角スペース区切り）',
           item.tag,
           'input',
           1,
           true,
-          (val) => {
-            item.tag = val;
-            saveState();
-            updateSummaryAndOutputs();
-          }
+          (val) => { item.tag = val; saveWorkState(); updateSummaryAndOutputs(); }
         ));
 
         card.appendChild(fields);
       }
 
-      fragment.appendChild(card);
+      frag.appendChild(card);
     }
 
-    dom.itemList.appendChild(fragment);
+    dom.itemList.appendChild(frag);
+  }
+
+  // フォームから項目追加
+  function submitEntry(targetStatus) {
+    const q = dom.inputQ.value.trim();
+    const a = dom.inputA.value.trim();
+    const note = dom.inputNote.value.trim();
+    const tag = normalizeTags(dom.inputTag.value);
+
+    if (!q && !a && !note) {
+      showToast('質問・回答・補足のいずれかを入力してください');
+      dom.inputQ.focus();
+      return;
+    }
+
+    state.items.unshift({
+      id: generateId(),
+      status: targetStatus,
+      q,
+      a,
+      note,
+      tag
+    });
+
+    dom.inputQ.value = '';
+    dom.inputA.value = '';
+    dom.inputNote.value = '';
+    if (!dom.chkKeepTag.checked) {
+      dom.inputTag.value = '';
+      renderPresetTags();
+    }
+
+    saveWorkState();
+    renderItemList();
+    dom.inputQ.focus();
+
+    showToast(targetStatus === 'anki' ? 'Ankiカードに追加しました' : '考え方ストックに追加しました');
   }
 
   // イベント登録
   function bindEvents() {
-    dom.promptPreviewText.textContent = GEMINI_PROMPT;
+    // 壁打ちプロンプトモーダル
+    dom.promptModalText.textContent = STUDY_COACH_PROMPT;
 
-    dom.btnCopyPrompt.addEventListener('click', async () => {
+    dom.btnOpenPrompt.addEventListener('click', () => {
+      dom.promptModal.classList.remove('hidden');
+    });
+
+    dom.btnClosePrompt.addEventListener('click', () => {
+      dom.promptModal.classList.add('hidden');
+    });
+
+    dom.promptModal.addEventListener('click', (e) => {
+      if (e.target === dom.promptModal) dom.promptModal.classList.add('hidden');
+    });
+
+    dom.btnCopyPromptModal.addEventListener('click', async () => {
       try {
-        await copyToClipboard(GEMINI_PROMPT);
-        showToast('Gemini用変換プロンプトをコピーしました');
+        await copyPlainText(STUDY_COACH_PROMPT);
+        showToast('壁打ち用プロンプトをコピーしました');
+        dom.promptModal.classList.add('hidden');
       } catch {
-        showToast('コピーに失敗しました。プロンプトを表示して手動コピーしてください');
+        showToast('コピーに失敗しました。手動で選択してコピーしてください');
       }
     });
 
-    dom.btnTogglePrompt.addEventListener('click', () => {
-      const isHidden = dom.promptPreviewBox.classList.toggle('hidden');
-      dom.btnTogglePrompt.textContent = isHidden ? 'プロンプト内容を表示' : 'プロンプト内容を閉じる';
-    });
+    // タスクメモキュー操作
+    dom.btnAddMemos.addEventListener('click', () => {
+      const raw = dom.memoPasteInput.value;
+      const lines = raw.replace(/\r\n/g, '\n').split('\n')
+        .map((l) => l.replace(/^[-・*•☐□\[\]\s]+/, '').trim())
+        .filter(Boolean);
 
-    dom.btnInsertSample.addEventListener('click', () => {
-      dom.rawInput.value = SAMPLE_INPUT;
-      dom.rawInput.focus();
-      showToast('サンプルを投入欄に入力しました。「リストに分解して追加」を押してください');
-    });
-
-    dom.btnParseAdd.addEventListener('click', () => {
-      const text = dom.rawInput.value;
-      if (!text.trim()) {
-        showToast('投入するテキストを貼り付けてください');
+      if (lines.length === 0) {
+        showToast('追加するメモを入力してください');
         return;
       }
-      const newItems = parseBulkText(text);
-      if (newItems.length === 0) {
-        showToast('取り込める項目が見つかりませんでした');
-        return;
-      }
-      state.items.push(...newItems);
-      dom.rawInput.value = '';
-      saveState();
-      renderList();
-      showToast(`${newItems.length} 件をリストに追加しました`);
-    });
 
-    dom.btnAddManual.addEventListener('click', () => {
-      const defaultStatus = state.filter === 'note' ? 'note' : 'anki';
-      state.items.unshift({
+      const newMemos = lines.map((text) => ({
         id: generateId(),
-        status: defaultStatus,
-        q: '',
-        a: '',
-        note: '',
-        tag: ''
+        text,
+        done: false
+      }));
+
+      state.memos.push(...newMemos);
+      if (!state.activeMemoId && newMemos.length > 0) {
+        state.activeMemoId = newMemos[0].id;
+      }
+      dom.memoPasteInput.value = '';
+      saveWorkState();
+      renderMemoQueue();
+      showToast(`${newMemos.length} 件のメモをキューに追加しました`);
+    });
+
+    dom.btnInsertSampleMemos.addEventListener('click', () => {
+      dom.memoPasteInput.value = SAMPLE_MEMOS.join('\n');
+      dom.memoPasteInput.focus();
+    });
+
+    dom.btnClearDoneMemos.addEventListener('click', () => {
+      const before = state.memos.length;
+      state.memos = state.memos.filter((m) => !m.done);
+      const removed = before - state.memos.length;
+      if (removed === 0) {
+        showToast('完了済みのメモはありません');
+        return;
+      }
+      saveWorkState();
+      renderMemoQueue();
+      showToast(`完了済みメモを ${removed} 件削除しました`);
+    });
+
+    dom.btnCompleteActiveMemo.addEventListener('click', () => {
+      const current = state.memos.find((m) => m.id === state.activeMemoId);
+      if (!current) return;
+      current.done = true;
+
+      // 次の未処理メモがあれば自動で選択
+      const nextUndone = state.memos.find((m) => !m.done);
+      state.activeMemoId = nextUndone ? nextUndone.id : null;
+
+      saveWorkState();
+      renderMemoQueue();
+      showToast('メモを完了にしました');
+    });
+
+    dom.btnClearActiveMemo.addEventListener('click', () => {
+      state.activeMemoId = null;
+      renderMemoQueue();
+    });
+
+    // 固定タグ操作
+    dom.inputTag.addEventListener('input', () => {
+      if (!state.isEditingTags) renderPresetTags();
+    });
+
+    dom.btnToggleTagEdit.addEventListener('click', () => {
+      state.isEditingTags = !state.isEditingTags;
+      renderPresetTags();
+      if (state.isEditingTags) dom.newPresetTagInput.focus();
+    });
+
+    const addNewPresetTags = () => {
+      const incoming = getTagArray(dom.newPresetTagInput.value);
+      if (incoming.length === 0) return;
+
+      let addedCount = 0;
+      for (const tag of incoming) {
+        if (!state.presetTags.includes(tag)) {
+          state.presetTags.push(tag);
+          addedCount++;
+        }
+      }
+      dom.newPresetTagInput.value = '';
+      if (addedCount > 0) {
+        savePresetTags();
+        renderPresetTags();
+        showToast(`固定タグを ${addedCount} 件追加しました`);
+      } else {
+        showToast('すでに登録されているタグです');
+      }
+    };
+
+    dom.btnAddPresetTag.addEventListener('click', addNewPresetTags);
+    dom.newPresetTagInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addNewPresetTags();
+      }
+    });
+
+    dom.btnResetPresetTags.addEventListener('click', () => {
+      if (!window.confirm('固定タグを初期の科目リストに戻しますか？')) return;
+      state.presetTags = [...DEFAULT_PRESET_TAGS];
+      savePresetTags();
+      renderPresetTags();
+      showToast('固定タグを初期値に戻しました');
+    });
+
+    // フォーム送信＆キーボードショートカット
+    dom.btnSubmitAnki.addEventListener('click', () => submitEntry('anki'));
+    dom.btnSubmitNote.addEventListener('click', () => submitEntry('note'));
+
+    dom.btnClearForm.addEventListener('click', () => {
+      dom.inputQ.value = '';
+      dom.inputA.value = '';
+      dom.inputNote.value = '';
+      if (!dom.chkKeepTag.checked) {
+        dom.inputTag.value = '';
+        renderPresetTags();
+      }
+      dom.inputQ.focus();
+    });
+
+    const shortcutTargets = [dom.inputQ, dom.inputA, dom.inputNote, dom.inputTag];
+    for (const el of shortcutTargets) {
+      el.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            submitEntry('note');
+          } else {
+            submitEntry('anki');
+          }
+        }
       });
-      saveState();
-      renderList();
-      showToast('新しいカードを先頭に追加しました');
-    });
+    }
 
-    dom.btnClearInput.addEventListener('click', () => {
-      dom.rawInput.value = '';
-      dom.rawInput.focus();
-    });
-
+    // 絞り込みタブ
     dom.filterTabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         state.filter = tab.dataset.filter;
         dom.filterTabs.forEach((t) => t.classList.toggle('active', t === tab));
-        renderList();
+        renderItemList();
       });
+    });
+
+    // 出力操作
+    dom.noteDocTitle.addEventListener('input', (e) => {
+      state.noteDocTitle = e.target.value;
+      saveWorkState();
+      updateSummaryAndOutputs();
     });
 
     dom.btnDownloadCsv.addEventListener('click', () => {
       const ankiCount = state.items.filter((i) => i.status === 'anki').length;
       if (ankiCount === 0) {
-        showToast('「Anki行き」に仕分けられた項目がありません');
+        showToast('「Anki行き」のカードがありません');
         return;
       }
-      const csvContent = buildAnkiCsv();
-      downloadBlob(csvContent, `anki_cards_${formatTimestamp()}.csv`, 'text/csv;charset=utf-8;');
+      const csv = buildAnkiCsv();
+      downloadBlob(csv, `anki_cards_${formatTimestamp()}.csv`, 'text/csv;charset=utf-8;');
       showToast(`Anki用CSV（${ankiCount}件）をダウンロードしました`);
     });
 
-    dom.btnCopyMd.addEventListener('click', async () => {
-      const md = buildNotesMarkdown();
-      if (!md) {
-        showToast('「考え方行き」に仕分けられた項目がありません');
+    dom.btnCopyRichNote.addEventListener('click', async () => {
+      const html = buildRichNoteHtml();
+      if (!html) {
+        showToast('「考え方行き」の項目がありません');
         return;
       }
       try {
-        await copyToClipboard(md);
-        showToast('考え方ストック（Markdown）をコピーしました');
+        await copyRichText(html, buildPlainNoteText());
+        showToast('書式付きでコピーしました。GoogleドキュメントやWordに貼り付けられます');
       } catch {
         showToast('コピーに失敗しました');
       }
     });
 
-    dom.btnDownloadMd.addEventListener('click', () => {
-      const md = buildNotesMarkdown();
-      if (!md) {
-        showToast('「考え方行き」に仕分けられた項目がありません');
+    dom.btnPrintNote.addEventListener('click', () => {
+      const html = buildRichNoteHtml();
+      if (!html) {
+        showToast('「考え方行き」の項目がありません');
         return;
       }
-      downloadBlob(md, `study_notes_${formatTimestamp()}.md`, 'text/markdown;charset=utf-8;');
-      showToast('Markdownファイルをダウンロードしました');
+      dom.printArea.innerHTML = html;
+      window.print();
     });
 
-    dom.btnResetAll.addEventListener('click', () => {
-      if (state.items.length === 0) {
-        showToast('すでにリストは空です');
+    dom.btnResetWork.addEventListener('click', () => {
+      if (state.items.length === 0 && state.memos.length === 0) {
+        showToast('作業データはありません');
         return;
       }
-      if (!window.confirm(`作業中の ${state.items.length} 件をすべて削除してリセットしますか？`)) {
+      if (!window.confirm('タスクメモと作成済みリストをすべてリセットしますか？（固定タグ設定は残ります）')) {
         return;
       }
+      state.memos = [];
+      state.activeMemoId = null;
       state.items = [];
+      state.noteDocTitle = '';
+      dom.noteDocTitle.value = '';
       state.filter = 'all';
       dom.filterTabs.forEach((t) => t.classList.toggle('active', t.dataset.filter === 'all'));
-      saveState();
-      renderList();
+      saveWorkState();
+      renderMemoQueue();
+      renderItemList();
       showToast('作業リストをリセットしました');
     });
   }
 
   // 初期化
-  loadState();
+  loadAllState();
   bindEvents();
-  renderList();
+  renderPresetTags();
+  renderMemoQueue();
+  renderItemList();
 })();
