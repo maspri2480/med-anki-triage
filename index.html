@@ -3,78 +3,173 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>知識トリアージ＆Anki変換ツール</title>
+  <title>知識整理＆Anki変換ワークベンチ</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
       <div class="header-title">
-        <h1>知識トリアージ <span>Anki / MD 変換</span></h1>
+        <h1>知識整理ワークベンチ <span>Anki CSV / まとめノート</span></h1>
       </div>
       <div class="header-meta">
-        <div class="stat-badges" id="statBadges">
+        <div class="stat-badges">
           <span class="badge badge-anki">Anki: <strong id="countAnki">0</strong></span>
           <span class="badge badge-note">考え方: <strong id="countNote">0</strong></span>
           <span class="badge badge-discard">破棄: <strong id="countDiscard">0</strong></span>
         </div>
-        <span class="save-indicator" id="saveIndicator" aria-live="polite">自動保存待機中</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="btnOpenPrompt">
+          📋 壁打ちプロンプト
+        </button>
+        <span class="save-indicator" id="saveIndicator" aria-live="polite">待機中</span>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <!-- STEP 1: 投入 -->
-    <section class="step-card" aria-labelledby="step1Title">
-      <div class="step-header">
-        <span class="step-num">STEP 1</span>
-        <h2 id="step1Title">知識の投入（Gemini出力・QB誤答メモ）</h2>
+    <!-- STEP 1 & 2: タスクメモ参照 ＋ 入力ワークベンチ -->
+    <section class="workbench-grid" aria-label="知識の置換ワークベンチ">
+      <!-- 左：タスクメモ（未処理キュー） -->
+      <div class="step-card queue-card">
+        <div class="step-header">
+          <span class="step-num">STEP 1</span>
+          <h2>タスクメモ（未処理キュー）</h2>
+        </div>
+
+        <div class="memo-input-box">
+          <label for="memoPasteInput" class="sr-only">タスクメモ貼り付け欄</label>
+          <textarea
+            id="memoPasteInput"
+            rows="3"
+            placeholder="スマホのタスクメモから1行メモをまとめて貼り付け（1行＝1項目）..."
+          ></textarea>
+          <div class="memo-input-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddMemos">
+              キューに追加
+            </button>
+            <button type="button" class="btn btn-sm btn-text" id="btnInsertSampleMemos">
+              サンプル
+            </button>
+            <div class="spacer"></div>
+            <button type="button" class="btn btn-sm btn-text" id="btnClearDoneMemos">
+              完了済みを削除
+            </button>
+          </div>
+        </div>
+
+        <div class="queue-status-row">
+          <span class="hint-text">クリックして右の入力欄へ参照表示</span>
+          <span class="queue-counter" id="queueCounter">未処理 0 / 全 0</span>
+        </div>
+
+        <ul id="memoQueueList" class="memo-queue-list"></ul>
+        <div id="memoEmptyState" class="empty-state compact">
+          メモが空です。上の欄から貼り付けるか、直接右のフォームから作成してください。
+        </div>
       </div>
 
-      <div class="prompt-toolbar">
-        <button type="button" class="btn btn-primary" id="btnCopyPrompt">
-          📋 Gemini用変換プロンプトをコピー
-        </button>
-        <button type="button" class="btn btn-ghost" id="btnTogglePrompt">
-          プロンプト内容を表示
-        </button>
-        <button type="button" class="btn btn-ghost" id="btnInsertSample">
-          サンプルを投入
-        </button>
-      </div>
+      <!-- 右：独立入力フォーム -->
+      <div class="step-card form-card">
+        <div class="step-header">
+          <span class="step-num">STEP 2</span>
+          <h2>Anki・考え方へ清書</h2>
+        </div>
 
-      <div class="prompt-preview hidden" id="promptPreviewBox">
-        <p class="hint-text">大学アカウントのGeminiにこのプロンプトとQB解説文を一緒に貼り付け、出力結果を下の欄へペーストしてください。</p>
-        <pre id="promptPreviewText"></pre>
-      </div>
+        <!-- 選択中メモの参照バナー -->
+        <div id="activeMemoBanner" class="active-memo-banner hidden">
+          <div class="active-memo-content">
+            <span class="active-memo-label">参照中のメモ</span>
+            <p id="activeMemoText" class="active-memo-text"></p>
+          </div>
+          <div class="active-memo-actions">
+            <button type="button" class="btn btn-sm btn-note-outline" id="btnCompleteActiveMemo">
+              ✓ 完了にする
+            </button>
+            <button type="button" class="btn btn-sm btn-text" id="btnClearActiveMemo" title="選択解除">
+              ×
+            </button>
+          </div>
+        </div>
 
-      <div class="input-group">
-        <label for="rawInput" class="sr-only">テキスト一括投入エリア</label>
-        <textarea
-          id="rawInput"
-          rows="7"
-          placeholder="Geminiの出力（Type / Q / A / Note / Tag を --- 区切り）や、QBの誤答メモをそのまま貼り付けてください..."
-        ></textarea>
-      </div>
+        <form id="entryForm" class="entry-form" autocomplete="off">
+          <div class="field-box">
+            <label for="inputQ">質問 / テーマ（Anki表面・まとめノート見出し）</label>
+            <textarea
+              id="inputQ"
+              rows="2"
+              placeholder="例：心電図変化を伴う重症高K血症で最優先に投与する薬剤は？"
+            ></textarea>
+          </div>
 
-      <div class="action-row">
-        <button type="button" class="btn btn-accent" id="btnParseAdd">
-          リストに分解して追加
-        </button>
-        <button type="button" class="btn btn-secondary" id="btnAddManual">
-          ＋ 手動で1件追加
-        </button>
-        <button type="button" class="btn btn-text" id="btnClearInput">
-          入力欄をクリア
-        </button>
+          <div class="field-box">
+            <label for="inputA">回答 / 結論（Anki裏面メイン・まとめノート要点）</label>
+            <textarea
+              id="inputA"
+              rows="2"
+              placeholder="例：グルコン酸カルシウム静注"
+            ></textarea>
+          </div>
+
+          <div class="field-box">
+            <label for="inputNote">補足・病態解説（Anki裏面補足・まとめノート本文）</label>
+            <textarea
+              id="inputNote"
+              rows="4"
+              placeholder="病態生理、ガイドライン基準、鑑別ポイントなど（行頭に「- 」や「・」で箇条書きに自動整形されます）"
+            ></textarea>
+          </div>
+
+          <div class="field-box">
+            <div class="label-row">
+              <label for="inputTag">タグ（半角スペース区切り）</label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="chkKeepTag" checked>
+                追加後もタグを維持
+              </label>
+            </div>
+            <input type="text" id="inputTag" placeholder="例：循環器 電解質 実習">
+          </div>
+
+          <!-- 編集可能な固定科目タグ -->
+          <div class="preset-tags-box">
+            <div class="preset-tags-header">
+              <span class="hint-text">固定タグ（クリックでON/OFF）</span>
+              <button type="button" class="btn-link" id="btnToggleTagEdit">✎ タグを編集</button>
+            </div>
+            <div id="presetTagChips" class="preset-tag-chips"></div>
+
+            <div id="presetTagEditor" class="preset-tag-editor hidden">
+              <div class="tag-editor-row">
+                <input type="text" id="newPresetTagInput" placeholder="追加するタグ名（スペース区切りで複数可）">
+                <button type="button" class="btn btn-sm btn-primary" id="btnAddPresetTag">追加</button>
+              </div>
+              <div class="tag-editor-footer">
+                <span class="hint-text">上のチップの「×」で削除できます。変更は自動保存されます。</span>
+                <button type="button" class="btn-link danger" id="btnResetPresetTags">初期タグに戻す</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-submit-row">
+            <button type="button" class="btn btn-anki-solid" id="btnSubmitAnki">
+              Ankiカードに追加 <kbd>Ctrl+Enter</kbd>
+            </button>
+            <button type="button" class="btn btn-note-solid" id="btnSubmitNote">
+              考え方ストックに追加 <kbd>Ctrl+Shift+Enter</kbd>
+            </button>
+            <button type="button" class="btn btn-text" id="btnClearForm">
+              クリア
+            </button>
+          </div>
+        </form>
       </div>
     </section>
 
-    <!-- STEP 2: 仕分け＆編集 -->
-    <section class="step-card" aria-labelledby="step2Title">
+    <!-- 作成済みリスト（トリアージ・微調整） -->
+    <section class="step-card" aria-labelledby="listSectionTitle">
       <div class="step-header">
-        <span class="step-num">STEP 2</span>
-        <h2 id="step2Title">3択トリアージ＆編集</h2>
+        <span class="step-num">確認・編集</span>
+        <h2 id="listSectionTitle">作成済みリスト（分類変更・微調整）</h2>
       </div>
 
       <div class="filter-bar" role="tablist" aria-label="ステータス絞り込み">
@@ -93,30 +188,29 @@
       </div>
 
       <div id="itemList" class="item-list"></div>
-
-      <div id="emptyState" class="empty-state">
-        まだ項目がありません。STEP 1 からテキストを分解するか、「手動で1件追加」してください。
+      <div id="emptyListState" class="empty-state">
+        まだ作成された項目がありません。上のフォームからAnkiカードまたは考え方ストックを追加してください。
       </div>
     </section>
 
     <!-- STEP 3: 出力 -->
-    <section class="step-card" aria-labelledby="step3Title">
+    <section class="step-card" aria-labelledby="exportSectionTitle">
       <div class="step-header">
         <span class="step-num">STEP 3</span>
-        <h2 id="step3Title">CSV / Markdown 出力</h2>
+        <h2 id="exportSectionTitle">出力（Anki CSV ／ 共有用まとめノート）</h2>
       </div>
 
       <div class="export-grid">
         <!-- Anki CSV 出力 -->
         <div class="export-panel panel-anki">
           <div class="export-panel-header">
-            <h3>Anki用 CSV 出力</h3>
+            <h3>Anki用 CSV</h3>
             <span class="export-count" id="exportAnkiCount">0 件</span>
           </div>
           <ul class="spec-list">
-            <li>文字コード: <strong>UTF-8 (BOM付き)</strong> で文字化け防止</li>
-            <li>改行は <code>&lt;br&gt;</code> 変換、不等号（<code>&lt;</code> <code>&gt;</code>）も自動エスケープ</li>
-            <li>列構成: <code>表面（質問）</code> / <code>裏面（答え＋補足）</code> / <code>タグ</code></li>
+            <li>文字コード: <strong>UTF-8（BOM付き）</strong> で文字化け防止</li>
+            <li>改行は <code>&lt;br&gt;</code> 変換、不等号（<code>&lt;</code> <code>&gt;</code>）も自動保護</li>
+            <li>列構成: <code>表面（質問）</code> / <code>裏面（回答＋補足）</code> / <code>タグ</code></li>
           </ul>
           <div class="export-actions">
             <button type="button" class="btn btn-anki-solid" id="btnDownloadCsv">
@@ -124,42 +218,67 @@
             </button>
           </div>
           <p class="import-guide">
-            <strong>Ankiインポート設定:</strong> 区切り文字「カンマ」・<strong>「HTMLをフィールド内で許可」をON</strong>・1列目=表面 / 2列目=裏面 / 3列目=タグ
+            <strong>Anki設定:</strong> 区切り文字「カンマ」・<strong>「HTMLをフィールド内で許可」ON</strong>・1列目=表面 / 2列目=裏面 / 3列目=タグ
           </p>
         </div>
 
-        <!-- 考え方 Markdown 出力 -->
+        <!-- 考え方ストック（書式付きテキスト・まとめノート） -->
         <div class="export-panel panel-note">
           <div class="export-panel-header">
-            <h3>考え方ストック（Markdown）</h3>
+            <h3>考え方ストック（まとめノート）</h3>
             <span class="export-count" id="exportNoteCount">0 件</span>
           </div>
-          <textarea
-            id="mdPreview"
-            class="md-preview"
-            rows="8"
-            readonly
-            placeholder="「考え方行き」に仕分けた項目がここにMarkdown形式で整形表示されます。"
-          ></textarea>
+
+          <div class="note-title-row">
+            <label for="noteDocTitle" class="sr-only">まとめノートのタイトル</label>
+            <input
+              type="text"
+              id="noteDocTitle"
+              placeholder="ノート見出し（任意・例：循環器実習 まとめノート）"
+            >
+          </div>
+
+          <div id="richNotePreview" class="rich-note-preview" aria-label="書式付きまとめノートプレビュー"></div>
+
           <div class="export-actions">
-            <button type="button" class="btn btn-note-solid" id="btnCopyMd">
-              📋 Markdownをコピー
+            <button type="button" class="btn btn-note-solid" id="btnCopyRichNote">
+              📋 書式付きでコピー（Googleドキュメント / Word用）
             </button>
-            <button type="button" class="btn btn-secondary" id="btnDownloadMd">
-              ⬇ .md ダウンロード
+            <button type="button" class="btn btn-secondary" id="btnPrintNote">
+              🖨 印刷 / PDF保存
             </button>
           </div>
         </div>
       </div>
 
       <div class="reset-footer">
-        <span class="hint-text">出力・インポートが完了したら作業リストを空にして次へ進めます。</span>
-        <button type="button" class="btn btn-danger-outline" id="btnResetAll">
-          作業リストをすべてリセット
+        <span class="hint-text">※リセットしても「固定タグ」の設定は保持されます。</span>
+        <button type="button" class="btn btn-danger-outline" id="btnResetWork">
+          作業リスト・作成済みカードをリセット
         </button>
       </div>
     </section>
   </main>
+
+  <!-- 壁打ちプロンプト確認モーダル -->
+  <div id="promptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="promptModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="promptModalTitle">実習後の疑問解消・壁打ち用プロンプト</h3>
+        <button type="button" class="btn btn-sm btn-text" id="btnClosePrompt">✕ 閉じる</button>
+      </div>
+      <p class="hint-text">一時チャットに貼り付け、最後に疑問やメモを添えて送信してください。国試出題基準・ガイドライン準拠で「質問 / 回答 / 補足」に分離して返ってきます。</p>
+      <pre id="promptModalText" class="modal-pre"></pre>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary" id="btnCopyPromptModal">
+          📋 プロンプトをコピー
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 印刷・PDF出力専用領域（通常画面では非表示） -->
+  <div id="printArea" class="print-area"></div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
